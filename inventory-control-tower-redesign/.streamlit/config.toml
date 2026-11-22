@@ -1,0 +1,70 @@
+[server]
+enableStaticServing = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"
+
+[theme]
+base = "dark"
+showWidgetBorder = true
+baseRadius = "6px"
+buttonRadius = "6px"
+baseFontSize = 15
+font = "Archivo, sans-serif"
+headingFont = "Archivo, sans-serif"
+headingFontWeights = [500, 500, 500, 500, 500, 500]
+headingFontSizes = ["2rem", "1.25rem", "1rem", "0.95rem", "0.9rem", "0.85rem"]
+codeFont = "IBM Plex Mono, monospace"
+codeFontSize = "0.82rem"
+primaryColor = "#E8EAED"
+backgroundColor = "#16181B"
+secondaryBackgroundColor = "#1F2226"
+textColor = "#E8EAED"
+linkColor = "#E8EAED"
+borderColor = "#2E3238"
+dataframeBorderColor = "#2A2E33"
+dataframeHeaderBackgroundColor = "#1C1F23"
+dataframeHeaderTextColor = "#A9AFB7"
+codeBackgroundColor = "#1F2226"
+chartCategoricalColors = ["#6B727B", "#E0574A", "#A9AFB7", "#4A5058"]
+
+[[theme.fontFaces]]
+family = "Archivo"
+url = "app/static/fonts/archivo-variable.woff2"
+weight = "100 900"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-400-normal.woff2"
+weight = "400"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-500-normal.woff2"
+weight = "500"
+
+[theme.sidebar]
+backgroundColor = "#1B1E21"
+secondaryBackgroundColor = "#24282D"
+borderColor = "#2E3238"
+
+[theme.light]
+primaryColor = "#16181B"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F6"
+textColor = "#16181B"
+linkColor = "#16181B"
+borderColor = "#E4E6E9"
+dataframeBorderColor = "#ECEEF0"
+dataframeHeaderBackgroundColor = "#F8F9FA"
+dataframeHeaderTextColor = "#4D535B"
+codeBackgroundColor = "#F4F5F6"
+chartCategoricalColors = ["#8E949B", "#BF3A2E", "#4D535B", "#C9CDD2"]
+
+[theme.light.sidebar]
+backgroundColor = "#F4F5F6"
+borderColor = "#E4E6E9"

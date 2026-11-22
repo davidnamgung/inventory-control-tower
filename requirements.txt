@@ -1,4 +1,5 @@
-streamlit
+streamlit>=1.50
 duckdb
 pandas
-plotly
+numpy
+plotly>=5.20

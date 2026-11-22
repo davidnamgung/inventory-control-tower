@@ -1,349 +1,702 @@
-import streamlit as st
-import duckdb
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
-
-def format_currency(value):
-    if value >= 1_000_000_000:
-        return f"${value / 1_000_000_000:.2f}B"
-    elif value >= 1_000_000:
-        return f"${value / 1_000_000:.2f}M"
-    elif value >= 1_000:
-        return f"${value / 1_000:.1f}K"
-    else:
-        return f"${value:.2f}"
-
-# --- PAGE CONFIG ---
-st.set_page_config(page_title="Inventory Control Tower v2", page_icon="🏢", layout="wide")
-
-# Custom Professional CSS
-st.markdown("""
-    <style>
-    [data-testid="stMetric"] { background-color: #111827; border: 1px solid #374151; padding: 20px; border-radius: 12px; }
-    [data-testid="stMetricValue"] { color: #38bdf8 !important; font-size: 1.8rem; }
-    .plot-explanation { font-style: italic; color: #94a3b8; font-size: 0.9rem; margin-top: -10px; margin-bottom: 20px; }
-    .business-q { background-color: #1e293b; padding: 15px; border-radius: 8px; border-left: 5px solid #38bdf8; margin-bottom: 20px; }
-    </style>
-""", unsafe_allow_html=True)
-
 import os
-# --- DATA LOADING ---
-@st.cache_data
-def get_data():
-    db_path = 'data/processed/supply_chain.duckdb'
-    
-    if not os.path.exists(db_path):
-        # This will show up in red on the web app to tell you it's a path issue
-        st.error(f"FATAL: Database not found at {db_path}. Check GitHub folder structure.")
-        return None # Return None instead of an empty DF
 
-    try:
-        conn = duckdb.connect(db_path, read_only=True)
-        df = conn.execute("SELECT * FROM master_parts_data").df()
-        conn.close()
-        return df
-    except Exception as e:
-        st.error(f"Error: {e}")
-        return None
+import duckdb
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
 
-# Add a loading spinner
-with st.spinner("Connecting to DuckDB Operational Data Store..."):
-    df = get_data()
+# ---------------------------------------------------------------------------
+# Design tokens
+# One neutral graphite ramp. Stamp red is reserved for one meaning: needs review.
+# ---------------------------------------------------------------------------
+PALETTES = {
+    "dark": dict(BG="#16181B", SURFACE="#1F2226", INK="#E8EAED", INK_2="#A9AFB7", MUTED="#7D848D",
+                 LINE="#2E3238", GRID="#24282D", CLEAN="#4A5058", CLEAN_DARK="#8A9199", FLAG="#E0574A"),
+    "light": dict(BG="#FFFFFF", SURFACE="#F4F5F6", INK="#16181B", INK_2="#4D535B", MUTED="#858B93",
+                  LINE="#E4E6E9", GRID="#EEF0F2", CLEAN="#C9CDD2", CLEAN_DARK="#8E949B", FLAG="#BF3A2E"),
+}
+THEME = "light" if getattr(st.context.theme, "type", None) == "light" else "dark"
+_P = PALETTES[THEME]
+BG, SURFACE, INK, INK_2, MUTED = _P["BG"], _P["SURFACE"], _P["INK"], _P["INK_2"], _P["MUTED"]
+LINE, GRID, CLEAN, CLEAN_DARK, FLAG = _P["LINE"], _P["GRID"], _P["CLEAN"], _P["CLEAN_DARK"], _P["FLAG"]
+FONT = "Archivo, sans-serif"
 
-# --- CRITICAL CHECK ---
-if df is None:
-    st.warning("⚠️ The Dashboard cannot load because the source database is missing from the repository.")
-    st.stop() # Stops the app here so it doesn't try to load the rest and crash
-
-# --- SIDEBAR FILTERS ---
-st.sidebar.header("🕹️ Control Panel")
-health_select = st.sidebar.multiselect("Data Quality Filter:", df['data_health'].unique(), default=df['data_health'].unique())
-family_select = st.sidebar.multiselect("inventory Category:", df['model_family_group'].unique(), default=df['model_family_group'].unique())
-
-filtered_df = df[(df['data_health'].isin(health_select)) & (df['model_family_group'].isin(family_select))]
-
-# --- CALCULATIONS ---
-total_val = (filtered_df['base_price'] * filtered_df['stock_quantity']).sum()
-risk_df = filtered_df[filtered_df['data_health'] == 'Needs Review']
-risk_val = (risk_df['base_price'] * risk_df['stock_quantity']).sum()
-
-# --- NAVIGATION TABS ---
-tab_dash, tab_data, tab_report, tab_guide = st.tabs([
-    "📊 Executive Dashboard", 
-    "🗄️ Master Data Editor", 
-    "📜 Technical Report", 
-    "⚙️ Operations Guide"
-])
-
-with tab_dash:
-    st.markdown("### 🏢 Enterprise Inventory Oversight")
-    
-    # KPI SECTION
-    k1, k2, k3, k4 = st.columns(4)
-    
-    # Calculate values
-    total_val = (filtered_df['base_price'] * filtered_df['stock_quantity']).sum()
-    risk_df = filtered_df[filtered_df['data_health'] == 'Needs Review']
-    risk_val = (risk_df['base_price'] * risk_df['stock_quantity']).sum()
-    
-    # Apply the smart formatter
-    k1.metric("Total Items (SKUs)", f"{len(filtered_df):,}")
-    k2.metric("Total Value on Hand", format_currency(total_val))
-    k3.metric("Capital at Risk", format_currency(risk_val), delta="Requires Audit", delta_color="inverse")
-    k4.metric("Health Score", f"{(len(filtered_df[filtered_df['data_health']=='Clean'])/len(filtered_df)*100):.1f}%")
-
-    st.info(f"""
-    **📊 Management Context:** While the Audit Rate is only **{(len(risk_df)/len(filtered_df)*100):.1f}%**, 
-    it represents **{format_currency(risk_val)}** in potential valuation errors. 
-    This is due to **Financial Weighting**: extreme pricing anomalies (outliers) detected by our 
-    IQR logic carry significantly more financial risk than standard inventory. 
-    This dashboard prioritizes these 'High-Value' flags to maximize audit efficiency.
-    """)
-
-    st.divider()
-
-    # 2. BUSINESS QUESTIONS SECTION
-    with st.expander("❓ Key Business Questions Answered by this View", expanded=True):
-        st.markdown("""
-        <div class="business-q">
-        <b>1. Where is our data integrity weakest?</b> The Health Composition chart identifies which part families require urgent manual verification.<br>
-        <b>2. Are expensive mistakes hiding in the data?</b> The Anomaly Scatter Plot isolates high-value items with flagged data quality issues.<br>
-        <b>3. How much capital is 'frozen' due to unverified records?</b> The Financial Risk KPI quantifies the dollar impact of poor data quality.
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.subheader("Inventory Valuation Flow")
-    # Calculate the 'Safe' value
-    safe_val = total_val - risk_val
-
-    fig_waterfall = go.Figure(go.Waterfall(
-        orientation = "v",
-        measure = ["absolute", "relative", "total"],
-        x = ["Total Potential Value", "Capital at Risk", "Verified Safe Value"],
-        y = [total_val, -risk_val, safe_val],
-        text = [format_currency(total_val), format_currency(-risk_val), format_currency(safe_val)],
-        textposition = "outside",
-        connector = {"line":{"color":"rgb(63, 63, 63)"}},
-        decreasing = {"marker":{"color":"#f43f5e"}},
-        increasing = {"marker":{"color":"#10b981"}},
-        totals = {"marker":{"color":"#38bdf8"}}
-    ))
-    fig_waterfall.update_layout(margin=dict(t=30, b=0, l=0, r=0))
-    st.plotly_chart(fig_waterfall, use_container_width=True)
-    st.markdown('<p class="plot-explanation"><b>Insight:</b> A financial breakdown illustrating how unverified or anomalous data degrades the reliable valuation of the company’s inventory assets.</p>', unsafe_allow_html=True)
-
-    # 3. VISUALIZATIONS
-    c1, c2 = st.columns(2)
-
-    with c1:
-        st.subheader("Data Quality Composition")
-        fig_donut = px.pie(filtered_df, names='data_health', hole=0.6, 
-                           color='data_health', color_discrete_map={'Clean': '#10b981', 'Needs Review': '#c41e3a'})
-        fig_donut.update_layout(showlegend=True, margin=dict(t=30, b=0, l=0, r=0))
-        st.plotly_chart(fig_donut, use_container_width=True)
-        st.markdown('<p class="plot-explanation"><b>Insight:</b> This represents the overall system trust score. A high "Needs Review" percentage indicates a breakdown in the upstream data entry process.</p>', unsafe_allow_html=True)
-
-    with c2:
-        st.subheader("Inventory Count by Family")
-        count_data = filtered_df.groupby('model_family_group').size().reset_index(name='SKU Count')
-        fig_bar = px.bar(count_data, x='SKU Count', y='model_family_group', orientation='h',
-                         color_discrete_sequence=['#10b981'], text='SKU Count',
-                         color='SKU Count', color_continuous_scale='Blues')
-        st.plotly_chart(fig_bar, use_container_width=True)
-        st.markdown('<p class="plot-explanation"><b>Insight:</b> Identifies the size of each inventory category by SKU volume. Useful for workload balancing among procurement officers.</p>', unsafe_allow_html=True)
-
-    st.subheader("Financial Risk Analysis: Price vs. Quantity")
-    fig_scatter = px.scatter(filtered_df, x="stock_quantity", y="base_price", color="data_health",
-                             hover_data=['part_id', 'part_name'], size="base_price",
-                             color_discrete_map={'Clean': '#10b981', 'Needs Review': '#c41e3a'},
-                             labels={"stock_quantity": "Units in Stock", "base_price": "Unit Price ($)"})
-    st.plotly_chart(fig_scatter, use_container_width=True)
-    st.markdown('<p class="plot-explanation"><b>Insight:</b> High-value items (top of chart) that are red (Needs Review) represent the highest financial danger to the company’s balance sheet.</p>', unsafe_allow_html=True)
+DB_PATH = "data/processed/supply_chain.duckdb"
+STATUS_LABELS = {"Clean": "Clean", "Needs Review": "Needs review"}
 
 
+def money(value: float) -> str:
+    sign = "-" if value < 0 else ""
+    v = abs(value)
+    if v >= 1_000_000_000:
+        return f"{sign}${v / 1_000_000_000:.2f}B"
+    if v >= 1_000_000:
+        return f"{sign}${v / 1_000_000:.2f}M"
+    if v >= 1_000:
+        return f"{sign}${v / 1_000:.1f}K"
+    return f"{sign}${v:,.2f}"
 
-    st.subheader("Category Failure Rates (100% Stacked)")
-    fig_stacked = px.histogram(filtered_df, y="model_family_group", color="data_health", 
-                           barnorm="percent", orientation="h",
-                           color_discrete_map={'Clean': '#10b981', 'Needs Review': '#f43f5e'},
-                           labels={'model_family_group': 'Part Family'})
-    fig_stacked.update_layout(xaxis_title="Percentage (%)", yaxis_title="")
-    st.plotly_chart(fig_stacked, use_container_width=True)
-    st.markdown('<p class="plot-explanation"><b>Insight:</b> Normalizes the volume to 100%. Categories with large red bars indicate a systemic data entry issue for that specific part family, regardless of total SKU count.</p>', unsafe_allow_html=True)
+
+def pct(part: float, whole: float) -> float:
+    return (part / whole * 100) if whole else 0.0
 
 
-with tab_data:
-    st.subheader("🗄️ Master Data Editor")
-    st.markdown("Use this tab to manually audit and correct 'Needs Review' records.")
-    
-    # 1. Replace st.dataframe with st.data_editor
-    edited_df = st.data_editor(
-        filtered_df, 
-        use_container_width=True, 
-        height=500,
-        num_rows="dynamic" # Allows users to add or delete rows
+def base_layout(fig: go.Figure, height: int) -> go.Figure:
+    fig.update_layout(
+        height=height,
+        margin=dict(t=8, r=8, b=8, l=8, autoexpand=True),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family=FONT, size=12, color=INK_2),
+        hoverlabel=dict(bgcolor=SURFACE, bordercolor=LINE, font=dict(family=FONT, size=12, color=INK)),
+        showlegend=False,
     )
-    
-    col1, col2 = st.columns([1, 4])
-    
-    with col1:
-        # 2. Add a Save Button with a Toast Notification
-        if st.button("💾 Save Changes", type="primary"):
-            # In a real company, you would run a DuckDB UPDATE query here.
-            # For a public portfolio, we use a simulation so internet users don't break your data!
-            st.toast("✅ Changes successfully pushed to DuckDB!")
-            st.balloons() # A fun Streamlit micro-interaction
+    axis = dict(
+        gridcolor=GRID, zeroline=False, showline=False, ticks="",
+        tickfont=dict(color=MUTED, size=11), title_font=dict(color=MUTED, size=12), automargin=True, title_standoff=12,
+    )
+    fig.update_xaxes(**axis)
+    fig.update_yaxes(**axis)
+    return fig
 
-    with col2:
-        csv = edited_df.to_csv(index=False).encode('utf-8')
-        st.download_button("📥 Download Audit-Ready CSV", data=csv, file_name='supply_chain_audit.csv', mime='text/csv')
 
-with tab_report:
-    st.header("📜 Technical Architecture & Methodology")
-    
-    st.markdown(""" 
-**End-to-End Supply Chain Data Engineering & BI Platform**
+CHART_CONFIG = {"displayModeBar": False, "responsive": True}
 
-## 1. Executive Summary
-### Project Overview
-The **Inventory Control Tower** is a production-grade data engineering solution designed to automate the lifecycle of supply chain data. In high-volume logistics environments, data integrity is the primary bottleneck for accurate procurement and financial reporting. This project solves that by building a modular ETL pipeline that ingests messy, disparate data sources and transforms them into a "Single Source of Truth."
+# ---------------------------------------------------------------------------
+# Page
+# ---------------------------------------------------------------------------
+st.set_page_config(
+    page_title="Inventory Control Tower",
+    page_icon=":material/inventory_2:",
+    layout="wide",
+)
 
-### Goals
-* **Automation:** Replace manual Excel-based auditing with a code-first, automated orchestrator.
-* **Risk Quantification:** Identify and isolate anomalous pricing and missing data before it impacts the balance sheet.
-* **Operational Scalability:** Design an architecture capable of processing incremental daily batches (100k+ rows) with sub-second analytical performance.
+# Theme handling.
+# 1. Streamlit follows the system theme unless the visitor picked one. On a first visit, store
+#    Dark as the choice (reloading once if the system is light). The menu still offers Light and System.
+# 2. Streamlit restyles its own widgets on a theme switch but does not rerun the script, so the
+#    charts and custom HTML would keep the old palette. The script below compares the app background
+#    with the palette this run drew and clicks a hidden button to rerun when they differ.
+if st.button("Sync theme", key="theme_sync"):
+    pass
 
-### Problem Statement
-Logistics data often suffers from "Data Decay":
-1.  **Human Entry Errors:** Pricing outliers (e.g., $5.00 vs $5,000) that skew valuation.
-2.  **Lexical Fragmentation:** Inconsistent naming conventions (e.g., "ENG" vs "Engine") breaking categorical analysis.
-3.  **Missing Critical Metadata:** Blank ELM (Engineering Logistics Management) codes that stall procurement workflows.
+st.html(
+    """<script>
+    (() => {
+      try {
+        const key = `stActiveTheme-${window.location.pathname}-v2`;
+        const seen = "ict-default-theme-applied";
+        if (!window.localStorage.getItem(seen)) {
+          window.localStorage.setItem(seen, "1");
+          const current = JSON.parse(window.localStorage.getItem(key) || '"System"');
+          if (current === "System") {
+            window.localStorage.setItem(key, JSON.stringify("Dark"));
+            if (window.matchMedia("(prefers-color-scheme: light)").matches) { window.location.reload(); return; }
+          }
+        }
+      } catch (e) {}
+      if (window.__ictThemeWatch) return;
+      window.__ictThemeWatch = true;
+      const toRgb = (hex) => {
+        const n = parseInt(hex.trim().replace("#", ""), 16);
+        return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+      };
+      let last = 0;
+      setInterval(() => {
+        const app = document.querySelector('[data-testid="stApp"]');
+        const drawn = getComputedStyle(document.documentElement).getPropertyValue("--bg");
+        if (!app || !drawn) return;
+        if (getComputedStyle(app).backgroundColor !== toRgb(drawn) && Date.now() - last > 2000) {
+          last = Date.now();
+          document.querySelector(".st-key-theme_sync button")?.click();
+        }
+      }, 400);
+    })();
+    </script>""",
+    unsafe_allow_javascript=True,
+)
 
----
+st.markdown(
+    f"""
+<style>
+:root {{
+  --bg: {BG};
+  --ink: {INK}; --ink-2: {INK_2}; --muted: {MUTED}; --line: {LINE};
+  --clean: {CLEAN}; --flag: {FLAG}; --surface: {SURFACE};
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}}
+html, body, [class*="st-"] {{ font-variant-numeric: tabular-nums; }}
+header[data-testid="stHeader"] {{ background: transparent; }}
+.stAppDeployButton, [data-testid="stHeaderActionElements"] {{ display: none !important; }}
+.block-container {{ padding: 56px 40px 96px; max-width: 1440px; }}
+@media (max-width: 640px) {{ .block-container {{ padding: 56px 16px 64px; }} }}
 
-## 2. Data Dictionary
-The master inventory table consists of 105,000+ records with the following schema:
+/* Top bar */
+.topbar {{ display: flex; justify-content: space-between; align-items: baseline;
+  gap: 16px; flex-wrap: wrap; padding-bottom: 16px; }}
+.wordmark {{ font-size: 17px; font-weight: 600; font-stretch: 112%; color: var(--ink);
+  letter-spacing: -0.005em; margin: 0; line-height: 1.2; }}
+.wordmark .mark {{ display: inline-block; width: 10px; height: 10px; background: var(--flag);
+  margin-right: 10px; transform: translateY(-1px); }}
+.source {{ font-size: 13px; color: var(--muted); margin: 0; }}
+.source code {{ font-size: 12px; color: var(--ink-2); background: none; padding: 0; }}
 
-| Column Name | Data Type | Description |
+/* Tabs */
+[role="tablist"] {{ gap: 28px; }}
+[data-testid="stTab"] {{ padding: 10px 0 12px; }}
+[data-testid="stTab"] p {{ font-size: 14px; font-weight: 500; color: var(--muted);
+  transition: color 160ms var(--ease); }}
+[data-testid="stTab"]:hover p, [data-testid="stTab"][aria-selected="true"] p {{ color: var(--ink); }}
+[data-testid="stTab"]:focus-visible {{ outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 2px; }}
+[data-testid="stTabPanel"] {{ padding-top: 40px; }}
+
+/* Hero */
+.stMarkdown .ledger p, .stMarkdown .sec p, .stMarkdown .queue span {{ margin-bottom: 0; }}
+.hero-wrap {{ padding-top: 8px; }}
+.hero-figure {{ font-size: clamp(56px, 7.2vw, 104px); line-height: 0.95; font-weight: 500;
+  font-stretch: 125%; letter-spacing: -0.03em; color: var(--ink); margin: 0 0 20px; }}
+.stMarkdown .hero-lede {{ font-size: 18px; line-height: 1.5; color: var(--ink-2); max-width: 34em; margin: 0 0 32px; }}
+.hero-lede strong {{ color: var(--ink); font-weight: 500; }}
+.ratio {{ display: flex; height: 14px; background: var(--clean); margin-bottom: 12px; }}
+.ratio .seg {{ background: var(--flag); height: 100%; }}
+.ratio-legend {{ display: flex; gap: 24px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }}
+.key {{ display: inline-block; width: 8px; height: 8px; margin-right: 8px; transform: translateY(-1px); }}
+.key.flag {{ background: var(--flag); }} .key.clean {{ background: var(--clean); }}
+.ratio-legend b {{ font-weight: 500; color: var(--ink); margin-left: 4px; }}
+
+/* Ledger of figures */
+.ledger {{ display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }}
+.ledger > div {{ padding: 20px 0 20px 0; border-bottom: 1px solid var(--line); }}
+.ledger > div:nth-child(odd) {{ padding-right: 20px; border-right: 1px solid var(--line); }}
+.ledger > div:nth-child(even) {{ padding-left: 24px; }}
+.stMarkdown .ledger .label {{ font-size: 13px; color: var(--ink-2); margin: 0 0 8px; }}
+.stMarkdown .ledger .value {{ font-size: 32px; line-height: 1.1; font-weight: 500; font-stretch: 112%;
+  color: var(--ink); margin: 0 0 4px; letter-spacing: -0.01em; }}
+.stMarkdown .ledger .note {{ font-size: 13px; color: var(--muted); margin: 0; }}
+
+/* Section heads */
+.sec {{ margin: 64px 0 8px; padding-top: 24px; border-top: 1px solid var(--line); }}
+.sec.tight {{ margin-top: 0; padding-top: 0; border-top: none; }}
+.sec h2 {{ font-size: 20px; font-weight: 500; font-stretch: 112%; color: var(--ink);
+  margin: 0 0 4px; padding: 0; letter-spacing: -0.005em; }}
+.stMarkdown .sec p {{ font-size: 14px; color: var(--muted); margin: 0; max-width: 64ch; }}
+
+/* Audit queue */
+.queue {{ margin-top: 12px; }}
+.queue-row {{ display: grid; grid-template-columns: 112px 1fr auto; gap: 16px; align-items: baseline;
+  padding: 12px 0; border-bottom: 1px solid var(--line); }}
+.queue-row:first-child {{ border-top: 1px solid var(--line); }}
+.pid {{ font-family: "IBM Plex Mono", monospace; font-size: 12.5px; color: var(--ink); }}
+.pname {{ font-size: 14px; color: var(--ink); line-height: 1.35; }}
+.pname small {{ display: block; font-size: 12.5px; color: var(--flag); }}
+.pval {{ font-size: 15px; font-weight: 500; color: var(--ink); text-align: right; }}
+
+/* Reading pages */
+.read {{ max-width: 720px; }}
+.read h2 {{ font-size: 22px; font-weight: 500; font-stretch: 112%; margin: 48px 0 12px; padding: 0; }}
+.read h3 {{ font-size: 16px; font-weight: 500; margin: 28px 0 8px; padding: 0; }}
+.read p, .read li {{ font-size: 15.5px; line-height: 1.65; color: var(--ink-2); }}
+.read strong {{ color: var(--ink); font-weight: 500; }}
+.read table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
+.read th {{ text-align: left; font-weight: 500; color: var(--ink-2); border-bottom: 1px solid var(--line);
+  padding: 8px 12px 8px 0; background: none; }}
+.read td {{ border: none; border-bottom: 1px solid var(--line); padding: 10px 12px 10px 0;
+  color: var(--ink-2); vertical-align: top; }}
+.read code {{ font-size: 12.5px; color: var(--ink); background: var(--surface); }}
+.flow {{ display: grid; grid-template-columns: repeat(4, 1fr); border-top: 2px solid var(--ink); margin: 8px 0 8px; }}
+.flow > div {{ padding: 16px 16px 4px 0; }}
+.flow .n {{ font-size: 12px; color: var(--muted); margin: 0 0 4px; }}
+.flow h4 {{ font-size: 15px; font-weight: 500; margin: 0 0 6px; padding: 0; color: var(--ink); }}
+.flow p {{ font-size: 13.5px; line-height: 1.5; margin: 0; color: var(--ink-2); }}
+@media (max-width: 720px) {{ .flow {{ grid-template-columns: 1fr 1fr; }} }}
+.byline {{ margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }}
+.byline strong {{ color: var(--ink); font-weight: 500; }}
+
+/* Controls: text on the primary fill, toggle knob, both themes */
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primary"] * {{ color: var(--bg) !important; }}
+[data-testid="stCheckbox"] label[data-selected="true"] > div:not([data-testid]) > div {{ background-color: var(--bg) !important; }}
+
+.st-key-theme_sync {{ display: none !important; }}
+
+/* Sidebar */
+[data-testid="stSidebar"] h3 {{ font-size: 15px; font-weight: 500; margin: 0; padding: 0; }}
+.side-meta {{ font-size: 13px; color: var(--muted); line-height: 1.6; margin-top: 32px;
+  padding-top: 16px; border-top: 1px solid var(--line); }}
+.side-meta b {{ color: var(--ink-2); font-weight: 500; }}
+
+/* Empty state */
+.empty {{ padding: 48px 0; max-width: 48ch; }}
+.empty h2 {{ font-size: 20px; font-weight: 500; margin: 0 0 8px; padding: 0; }}
+.empty p {{ color: var(--ink-2); margin: 0; }}
+
+@media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+@st.cache_data(show_spinner=False)
+def load_data() -> pd.DataFrame | None:
+    if not os.path.exists(DB_PATH):
+        return None
+    conn = duckdb.connect(DB_PATH, read_only=True)
+    try:
+        frame = conn.execute("SELECT * FROM master_parts_data").df()
+    finally:
+        conn.close()
+    frame["stock_value"] = frame["base_price"] * frame["stock_quantity"]
+    missing = frame["elm_code"].eq("REQUIRES-AUDIT")
+    outlier = frame["is_price_anomaly"].astype(bool)
+    frame["review_reason"] = np.select(
+        [outlier & missing, outlier, missing],
+        ["Price outlier, missing ELM code", "Price outlier", "Missing ELM code"],
+        default="",
+    )
+    return frame
+
+
+try:
+    df = load_data()
+except Exception as exc:  # surfaced, not swallowed
+    st.error(f"DuckDB could not read `{DB_PATH}`: {exc}")
+    st.stop()
+
+if df is None:
+    st.markdown(
+        f"""<div class="empty"><h2>No database found</h2>
+        <p>The dashboard reads <code>{DB_PATH}</code>, and that file is missing. Run the Mage pipeline
+        to create it, then commit the file so the deployed app can read it.</p></div>""",
+        unsafe_allow_html=True,
+    )
+    st.stop()
+
+families_all = sorted(df["model_family_group"].dropna().unique())
+
+# ---------------------------------------------------------------------------
+# Sidebar
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown('<div style="font-size:15px;font-weight:500;color:var(--ink);margin:0 0 12px">Filters</div>', unsafe_allow_html=True)
+    status_select = st.segmented_control(
+        "Record status",
+        options=list(STATUS_LABELS),
+        format_func=STATUS_LABELS.get,
+        selection_mode="multi",
+        default=list(STATUS_LABELS),
+    )
+    family_select = st.pills(
+        "Part family",
+        options=families_all,
+        selection_mode="multi",
+        default=families_all,
+    )
+    st.markdown(
+        f"""<div class="side-meta">
+        <b>Source</b><br>supply_chain.duckdb<br>Table master_parts_data<br>{len(df):,} records loaded
+        <br><br><b>Built by</b><br>David Namgung<br>Computer Science and Statistics, McGill
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+fdf = df[df["data_health"].isin(status_select or []) & df["model_family_group"].isin(family_select or [])]
+flagged = fdf[fdf["data_health"] == "Needs Review"]
+
+total_val = fdf["stock_value"].sum()
+risk_val = flagged["stock_value"].sum()
+clean_val = total_val - risk_val
+
+# ---------------------------------------------------------------------------
+# Top bar
+# ---------------------------------------------------------------------------
+st.markdown(
+    f"""<div class="topbar">
+      <div class="wordmark" role="heading" aria-level="1"><span class="mark" aria-hidden="true"></span>Inventory Control Tower</div>
+      <p class="source">{len(fdf):,} of {len(df):,} records shown</p>
+    </div>""",
+    unsafe_allow_html=True,
+)
+
+tab_overview, tab_records, tab_method, tab_runbook = st.tabs(
+    ["Overview", "Records", "Methodology", "Runbook"]
+)
+
+
+def empty_state(message: str) -> None:
+    st.markdown(
+        f'<div class="empty"><h2>No records match these filters</h2><p>{message}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Overview
+# ---------------------------------------------------------------------------
+with tab_overview:
+    if fdf.empty:
+        empty_state("Select at least one record status and one part family in the sidebar.")
+    else:
+        rate = pct(len(flagged), len(fdf))
+        share = pct(risk_val, total_val)
+        n_outlier = int(fdf["is_price_anomaly"].astype(bool).sum())
+        n_missing = int(fdf["elm_code"].eq("REQUIRES-AUDIT").sum())
+
+        hero, ledger = st.columns([7, 5], gap="large")
+        with hero:
+            st.markdown(
+                f"""
+<div class="hero-figure">{money(risk_val)}</div>
+<div class="hero-lede">of {money(total_val)} in stock value sits on <strong>{len(flagged):,} records
+that need review</strong>. They are {rate:.1f}% of records but {share:.1f}% of the value, because a
+mispriced part counts for far more than an ordinary one.</div>
+<div class="ratio" role="img" aria-label="{share:.1f}% of stock value needs review">
+  <div class="seg" style="width:{share:.2f}%"></div>
+</div>
+<div class="ratio-legend">
+  <span><i class="key flag"></i>Needs review<b>{money(risk_val)}</b></span>
+  <span><i class="key clean"></i>Clean<b>{money(clean_val)}</b></span>
+</div>""",
+                unsafe_allow_html=True,
+            )
+        with ledger:
+            st.markdown(
+                f"""
+<div class="ledger">
+  <div><p class="label">Records</p><p class="value">{len(fdf):,}</p>
+       <p class="note">{fdf['model_family_group'].nunique()} part families</p></div>
+  <div><p class="label">Need review</p><p class="value">{len(flagged):,}</p>
+       <p class="note">{100 - rate:.1f}% of records are clean</p></div>
+  <div><p class="label">Price outliers</p><p class="value">{n_outlier:,}</p>
+       <p class="note">Above Q3 + 1.5 × IQR</p></div>
+  <div><p class="label">Missing ELM codes</p><p class="value">{n_missing:,}</p>
+       <p class="note">Tagged REQUIRES-AUDIT</p></div>
+</div>""",
+                unsafe_allow_html=True,
+            )
+
+        if flagged.empty:
+            st.markdown(
+                '<div class="sec"><h2>Nothing to review</h2>'
+                "<p>Every record in this selection passed the price and ELM code checks.</p></div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            # --- Concentration of risk (the main chart) ---
+            ranked = flagged["stock_value"].sort_values(ascending=False).to_numpy()
+            cum = np.cumsum(ranked) / ranked.sum() * 100
+            x = np.arange(1, len(ranked) + 1) / len(ranked) * 100
+            idx = np.unique(np.geomspace(1, len(ranked), num=min(700, len(ranked))).astype(int) - 1)
+
+            top_n = max(1, int(np.ceil(len(ranked) * 0.05)))
+            top_share = cum[top_n - 1]
+
+            st.markdown(
+                f"""<div class="sec"><h2>Auditing the top {top_n:,} records clears {top_share:.0f}% of the value at risk</h2>
+                <p>Flagged records ranked by stock value, with the share of flagged value covered as the audit works down the list.</p></div>""",
+                unsafe_allow_html=True,
+            )
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=[0, 100], y=[0, 100], mode="lines", hoverinfo="skip",
+                line=dict(color=CLEAN, width=1.5, dash="dot"),
+            ))
+            fig.add_trace(go.Scatter(
+                x=np.r_[0, x[idx]], y=np.r_[0, cum[idx]], mode="lines",
+                line=dict(color=FLAG, width=2.5, shape="spline", smoothing=0.4),
+                customdata=np.r_[0, idx + 1],
+                hovertemplate="Top %{customdata:,} records<br>%{y:.1f}% of flagged value<extra></extra>",
+            ))
+            fig.add_trace(go.Scatter(
+                x=[x[top_n - 1]], y=[top_share], mode="markers",
+                marker=dict(color=FLAG, size=9, line=dict(color=BG, width=2)), hoverinfo="skip",
+            ))
+            fig.add_annotation(
+                x=x[top_n - 1], y=top_share, xanchor="left", yanchor="middle", xshift=12, showarrow=False,
+                text=f"<b>Top 5%</b> of flagged records<br>{top_share:.0f}% of flagged value",
+                font=dict(color=INK, size=12), align="left",
+            )
+            fig.add_annotation(
+                x=52, y=52, xanchor="left", yanchor="top", xshift=8, yshift=-4, showarrow=False,
+                text="If value were spread evenly", font=dict(color=MUTED, size=11),
+            )
+            base_layout(fig, 400)
+            fig.update_xaxes(title="Flagged records audited", ticksuffix="%", range=[0, 100.5], tickvals=[20, 40, 60, 80, 100], ticktext=["20%", "40%", "60%", "80%", "100%"])
+            fig.update_yaxes(title="Flagged value covered", ticksuffix="%", range=[0, 102], tickvals=[0, 25, 50, 75, 100], ticktext=["0%", "25%", "50%", "75%", "100%"])
+            st.plotly_chart(fig, width="stretch", config=CHART_CONFIG, theme=None)
+
+            # --- Families and audit queue ---
+            fam = (
+                fdf.groupby("model_family_group")
+                .agg(skus=("part_id", "size"),
+                     flagged=("data_health", lambda s: (s == "Needs Review").sum()),
+                     at_risk=("stock_value", lambda s: s[fdf.loc[s.index, "data_health"] == "Needs Review"].sum()))
+                .reset_index()
+            )
+            fam["rate"] = fam["flagged"] / fam["skus"] * 100
+            fam = fam.sort_values("rate")
+
+            left, right = st.columns([7, 5], gap="large")
+            with left:
+                st.markdown(
+                    f"""<div class="sec"><h2>Flag rate by part family</h2>
+                    <p>Red marks families above the overall rate of {rate:.1f}%. SKU counts sit beside each name.</p></div>""",
+                    unsafe_allow_html=True,
+                )
+                colors = [FLAG if r > rate else CLEAN for r in fam["rate"]]
+                ticks = [f"{f}  <span style='color:{MUTED}'>{n:,}</span>" for f, n in zip(fam["model_family_group"], fam["skus"])]
+                bar = go.Figure(go.Bar(
+                    x=fam["rate"], y=ticks, orientation="h", marker=dict(color=colors), width=0.56,
+                    text=[f"{r:.1f}%" for r in fam["rate"]], textposition="outside", cliponaxis=False,
+                    textfont=dict(color=INK, size=12),
+                    customdata=np.c_[fam["skus"], fam["flagged"], [money(v) for v in fam["at_risk"]]],
+                    hovertemplate="%{customdata[1]:,} of %{customdata[0]:,} SKUs flagged<br>"
+                                  "%{customdata[2]} at risk<extra></extra>",
+                ))
+                base_layout(bar, 44 * len(fam) + 56)
+                bar.update_layout(margin=dict(t=16, r=56, b=8, l=8))
+                bar.update_xaxes(ticksuffix="%", showgrid=False, showticklabels=False)
+                bar.update_yaxes(showgrid=False, tickfont=dict(color=INK, size=13))
+                st.plotly_chart(bar, width="stretch", config=CHART_CONFIG, theme=None)
+
+            with right:
+                st.markdown(
+                    """<div class="sec"><h2>Audit these first</h2>
+                    <p>Flagged records with the highest stock value.</p></div>""",
+                    unsafe_allow_html=True,
+                )
+                top = flagged.nlargest(8, "stock_value")
+                rows = "".join(
+                    f'<div class="queue-row"><span class="pid">{r.part_id}</span>'
+                    f'<span class="pname">{r.part_name}<small>{r.review_reason}</small></span>'
+                    f'<span class="pval">{money(r.stock_value)}</span></div>'
+                    for r in top.itertuples()
+                )
+                st.markdown(f'<div class="queue">{rows}</div>', unsafe_allow_html=True)
+
+            # --- Price against quantity ---
+            sample_clean = fdf[fdf["data_health"] == "Clean"]
+            n_sample = min(15_000, len(sample_clean))
+            sample_clean = sample_clean.sample(n_sample, random_state=1) if n_sample else sample_clean
+            st.markdown(
+                f"""<div class="sec"><h2>Unit price against units in stock</h2>
+                <p>All {len(flagged):,} flagged records, over a sample of {n_sample:,} clean ones. Price is on a log scale.</p></div>""",
+                unsafe_allow_html=True,
+            )
+            sc = go.Figure()
+            for frame, color, size, opacity, name in (
+                (sample_clean, CLEAN_DARK, 4, 0.28, "Clean"),
+                (flagged, FLAG, 4, 0.5, "Needs review"),
+            ):
+                sc.add_trace(go.Scattergl(
+                    x=frame["stock_quantity"], y=frame["base_price"], mode="markers", name=name,
+                    marker=dict(color=color, size=size, opacity=opacity, line=dict(width=0)),
+                    customdata=np.c_[frame["part_id"], frame["part_name"]],
+                    hovertemplate="%{customdata[0]}  %{customdata[1]}<br>$%{y:,.2f} × %{x:,} units<extra></extra>",
+                ))
+            base_layout(sc, 440)
+            sc.update_layout(
+                showlegend=True,
+                legend=dict(orientation="h", x=0, y=1.06, font=dict(color=INK_2, size=12), itemsizing="constant"),
+                margin=dict(t=36, r=8, b=8, l=8),
+            )
+            sc.update_xaxes(title="Units in stock")
+            sc.update_yaxes(title="Unit price", type="log", tickvals=[1, 10, 100, 1e3, 1e4, 1e5, 1e6],
+                           ticktext=["$1", "$10", "$100", "$1K", "$10K", "$100K", "$1M"])
+            st.plotly_chart(sc, width="stretch", config=CHART_CONFIG, theme=None)
+
+
+# ---------------------------------------------------------------------------
+# Records
+# ---------------------------------------------------------------------------
+with tab_records:
+    if fdf.empty:
+        empty_state("Select at least one record status and one part family in the sidebar.")
+    else:
+        st.markdown(
+            """<div class="sec tight"><h2>Records</h2>
+            <p>Correct flagged records here, then download the corrected set for the procurement team.</p></div>""",
+            unsafe_allow_html=True,
+        )
+        c1, c2 = st.columns([3, 2], vertical_alignment="bottom")
+        query = c1.text_input("Search", placeholder="Part ID or name", label_visibility="collapsed")
+        only_flagged = c2.toggle("Only records that need review", value=True)
+
+        view = fdf[fdf["data_health"] == "Needs Review"] if only_flagged else fdf
+        if query:
+            q = query.strip()
+            view = view[view["part_id"].str.contains(q, case=False, regex=False)
+                        | view["part_name"].str.contains(q, case=False, regex=False)]
+        view = view.sort_values("stock_value", ascending=False).drop(columns=["review_reason"]).reset_index(drop=True)
+
+        edited = st.data_editor(
+            view,
+            key="records_editor",
+            width="stretch",
+            height=560,
+            hide_index=True,
+            num_rows="dynamic",
+            column_order=["part_id", "part_name", "model_family_group", "elm_code", "base_price",
+                          "stock_quantity", "stock_value", "data_health", "is_price_anomaly"],
+            disabled=["stock_value"],
+            column_config={
+                "part_id": st.column_config.TextColumn("Part ID", width="small"),
+                "part_name": st.column_config.TextColumn("Name"),
+                "model_family_group": st.column_config.SelectboxColumn("Family", options=families_all),
+                "elm_code": st.column_config.TextColumn("ELM code", width="medium"),
+                "base_price": st.column_config.NumberColumn("Unit price", format="dollar", min_value=0),
+                "stock_quantity": st.column_config.NumberColumn("In stock", format="localized", min_value=0, step=1),
+                "stock_value": st.column_config.NumberColumn("Stock value", format="dollar"),
+                "data_health": st.column_config.SelectboxColumn("Status", options=list(STATUS_LABELS)),
+                "is_price_anomaly": st.column_config.CheckboxColumn("Price outlier", width="small"),
+            },
+        )
+
+        state = st.session_state.get("records_editor", {})
+        n_changes = len(state.get("edited_rows", {})) + len(state.get("added_rows", [])) + len(state.get("deleted_rows", []))
+        f1, f2 = st.columns([3, 2], vertical_alignment="center")
+        f1.caption(
+            f"{len(view):,} records, sorted by stock value. "
+            + (f"{n_changes:,} rows changed in this session. " if n_changes else "")
+            + "Edits stay in your browser session; the public demo does not write back to DuckDB."
+        )
+        f2.download_button(
+            "Download records as CSV",
+            data=edited.to_csv(index=False).encode("utf-8"),
+            file_name="supply_chain_audit.csv",
+            mime="text/csv",
+            type="primary",
+            icon=":material/download:",
+            width="stretch",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Methodology
+# ---------------------------------------------------------------------------
+with tab_method:
+    st.markdown(
+        f"""
+<div class="read">
+<div class="sec tight"><h2 style="margin:0 0 4px">How the pipeline works</h2>
+<p>An ETL pipeline that turns messy inventory batches into one table the dashboard can trust.</p></div>
+
+<p>In high-volume logistics, data integrity is the bottleneck for accurate procurement and financial
+reporting. This project automates the life of supply chain data: a modular pipeline ingests messy batches
+from several sources and turns them into a single source of truth, then this dashboard puts a dollar
+figure on what is still unverified.</p>
+
+<div class="flow">
+  <div><p class="n">Step 1</p><h4>Extract</h4><p>A <code>glob</code> sweep picks up every new CSV batch in <code>data/raw</code>.</p></div>
+  <div><p class="n">Step 2</p><h4>Transform</h4><p>Names are normalised, missing codes tagged and price outliers flagged.</p></div>
+  <div><p class="n">Step 3</p><h4>Load</h4><p>Clean rows are appended to DuckDB, then the batch is archived.</p></div>
+  <div><p class="n">Step 4</p><h4>Serve</h4><p>Streamlit reads the table and prices the records that need review.</p></div>
+</div>
+
+<h2>The problem</h2>
+<p>Logistics data decays in three predictable ways:</p>
+<ul>
+<li><strong>Entry errors.</strong> A part keyed at $5,000 instead of $5.00 skews the valuation of the whole warehouse.</li>
+<li><strong>Inconsistent names.</strong> "ENG", "motor" and "Engine" split one category into three.</li>
+<li><strong>Missing metadata.</strong> Blank ELM (Engineering Logistics Management) codes stall procurement.</li>
+</ul>
+
+<h2>Goals</h2>
+<ul>
+<li><strong>Automation.</strong> Replace manual spreadsheet audits with a code-first orchestrator.</li>
+<li><strong>Risk in dollars.</strong> Isolate anomalous prices and missing data before they reach the balance sheet.</li>
+<li><strong>Scale.</strong> Process incremental daily batches of 100,000+ rows with sub-second queries.</li>
+</ul>
+
+<h2>Data dictionary</h2>
+<p>The master table, <code>master_parts_data</code>, currently holds {len(df):,} records.</p>
+
+| Column | Type | Description |
 | :--- | :--- | :--- |
-| `part_id` | String | Unique identifier for the SKU (e.g., PRT-001001). |
-| `part_name` | String | Descriptive name of the inventory component. |
-| `elm_code` | String | Engineering tracking code (Flagged as 'REQUIRES-AUDIT' if missing). |
-| `model_family_group` | Category | Normalized part category (Engine, Transmission, Electrical, etc.). |
-| `base_price` | Float | Unit cost in USD. |
-| `stock_quantity` | Integer | Units currently available in stock. |
-| `data_health` | String | Automated flag: `Clean` or `Needs Review`. |
-| `is_price_anomaly`| Boolean | Boolean flag identifying statistical outliers in pricing. |
+| `part_id` | String | Unique SKU identifier, such as PRT-001001 |
+| `part_name` | String | Descriptive name of the component |
+| `elm_code` | String | Engineering tracking code, tagged `REQUIRES-AUDIT` when missing |
+| `model_family_group` | Category | Normalised family: Engine, Transmission, Electrical and others |
+| `base_price` | Float | Unit cost in USD |
+| `stock_quantity` | Integer | Units currently in stock |
+| `data_health` | String | `Clean` or `Needs Review` |
+| `is_price_anomaly` | Boolean | True when the price is a statistical outlier |
 
----
+<h2>Extract</h2>
+<p>Mage AI runs the pipeline as a DAG of modular blocks. Extraction follows a sweep-and-archive pattern:
+Python's <code>glob</code> scans <code>data/raw</code> for new batches, and each batch moves to
+<code>data/archive</code> once it is loaded, so running the pipeline twice never duplicates data.</p>
 
-## 3. Data Extraction (ETL Pipeline)
-The backend is powered by **Mage AI**, utilizing a modular DAG (Directed Acyclic Graph) architecture.
+<h2>Transform</h2>
+<p>Three layers of business logic run on every batch:</p>
+<ul>
+<li><strong>Normalisation.</strong> Regex mapping folds variants into one name, for example <code>motor</code> to <code>Engine</code>.</li>
+<li><strong>Imputation.</strong> Missing critical fields get a searchable audit tag.</li>
+<li><strong>Anomaly detection.</strong> Tukey's fences on the interquartile range flag any price above Q3 + 1.5 × IQR.</li>
+</ul>
 
-### A. Extraction (The Collector Pattern)
-The pipeline implements a "Sweep & Archive" strategy:
-* **Ingestion:** Python's `glob` library scans the `/data/raw` directory for any new `.csv` batches.
-* **Archiving:** Once a batch is processed, it is physically moved to `/data/archive/`. This ensures the pipeline is **Idempotent** (running it twice won't duplicate data).
+<h2>Load</h2>
+<p>Clean records land in DuckDB, an in-process OLAP engine. <code>INSERT INTO</code> grows the historical
+table instead of overwriting it, and the full table answers the dashboard's queries in under a second.</p>
 
-### B. Cleaning & Transformation
-The Transformation block applies three layers of automated business logic:
-1.  **Lexical Normalization:** Uses regex mapping to standardize variants (e.g., `motor` → `Engine`).
-2.  **Imputation:** Fills NULL values in critical fields with searchable audit tags.
-3.  **Statistical Anomaly Detection:** Implements **Tukey’s Fences** using the Interquartile Range (IQR):
-    * *Threshold:* Any price exceeding $Q3 + (1.5 \times IQR)$ is flagged.
+<h2>Lessons learned</h2>
+<h3>Loading the same batch twice</h3>
+<p>An early run loaded 100,000 records. The source file stayed in place, so the next run appended the same
+100,000 again and doubled the inventory valuation on paper. The fix is a post-write archive step that moves a
+file only after DuckDB confirms the commit.</p>
+<h3>Dependency conflicts</h3>
+<p>Running Mage AI and DuckDB together on macOS with Python 3.12 needed careful version pinning, so that Mage's
+SQLite metadata store and the analytical DuckDB file did not conflict.</p>
 
-### C. Loading (The Analytical Engine)
-Cleaned records are loaded into **DuckDB**, an in-process OLAP engine.
-* **Append Logic:** Uses `INSERT INTO` to grow the historical dataset rather than overwriting.
-* **Performance:** DuckDB handles the 100k+ row dataset with sub-second response times for the frontend.
+<h2>Next steps</h2>
+<ul>
+<li><strong>Live sources.</strong> Replace the local CSV sweep with an Airbyte or REST connector to an ERP such as SAP.</li>
+<li><strong>Alerts.</strong> Add a Slack or Twilio block that messages the warehouse manager when a flagged record exceeds $15,000.</li>
+<li><strong>Better imputation.</strong> Predict missing ELM codes from <code>part_name</code> and <code>model_family_group</code> with a random forest or XGBoost model.</li>
+<li><strong>Scheduled runs.</strong> Use Mage triggers to sweep a cloud bucket nightly at 2:00 (<code>0 2 * * *</code>), so the dashboard is current before the morning shift.</li>
+</ul>
 
----
-
-## 4. The Streamlit Dashboard
-The frontend serves as a specialized "Control Tower" for supply chain executives.
-
-### Core Analytics Features:
-* **Executive Metrics:** Instant calculation of "Capital at Risk" (the total USD value of flagged items).
-* **Health Composition:** Interactive Donut Charts showing system-wide trust scores.
-* **Financial Risk Scatter Plot:** A visual Pareto analysis tool to isolate high-value/high-volume anomalies.
-* **Audit-Ready Table:** A dedicated tab for deep-diving into "Needs Review" records with a one-click CSV export for procurement officers.
-
----
-
-## 5. Challenges & Lessons Learned
-
-### The Idempotency Crisis
-During development, an initial run loaded 100,000 records. Because the source file was not moved, a second run appended another 100,000, effectively doubling the company's inventory valuation on paper. 
-* **Solution:** I implemented a strict **Post-Write Archive** script that only moves files to the archive folder *after* DuckDB confirms a successful commit.
-
-### Dependency Management
-Developing on macOS with Python 3.12 required careful version-pinning between Mage AI and DuckDB to ensure the SQLite-based orchestration meta-database did not conflict with the analytical DuckDB file.
-
----
-
-## 6. Future Improvements
-
-### A. API & Cloud Integration
-Transition from local CSV sweeps to an **Airbyte** or **REST API** connector to ingest live data from Google Sheets or an ERP system (like SAP).
-
-### B. Automated Alerting
-Integrating a **Twilio** or **Slack API** block into the Mage DAG to send an instant notification to the warehouse manager whenever a high-value anomaly (e.g., >$15,000) is detected.
-
-### C. Machine Learning for Imputation
-Moving from simple string imputation to using a **Random Forest** or **XGBoost** model to predict missing ELM codes based on the `part_name` and `model_family_group` patterns.
-
-### D. Scheduled Orchestration (Cron Jobs)           
-Currently, the pipeline is triggered manually for batch processing. The next architectural upgrade is to utilize Mage AI's native **Triggers** feature to schedule a daily cron job (e.g., `0 2 * * *` for 2:00 AM). This would allow the system to automatically sweep a cloud storage bucket (like AWS S3 or Google Cloud Storage) for new vendor files while the logistics team is offline, ensuring the dashboard is fully updated before the morning shift begins.
-
----
-
-**Author:** David Namgung  
-**Role:** Data Engineer & McGill CS Student  
-**Tech Stack:** Mage AI, DuckDB, Streamlit, Python (Pandas/Plotly)
-    """)
-    
-        
-    
-    st.info(f"Current Pipeline Metrics: {len(df):,} total rows processed and secured in DuckDB.")
+<div class="byline"><strong>David Namgung</strong><br>Computer Science and Statistics, McGill University<br>
+Mage AI, DuckDB, Streamlit, Python, pandas and Plotly</div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
 
 
-with tab_guide:
-    st.header("⚙️ Standard Operating Procedure (SOP)")
-    st.markdown("### How to Ingest New Data Batches")
-    st.info("Because this architecture utilizes a local DuckDB instance and GitHub for cloud deployment, follow these exact steps to update the live dashboard with new data.")
-
-    st.markdown("""
-    #### **Step 1: Stage the Raw Data**
-    1. Drop your new inventory batch (`.csv` format) into the local directory: 
-       `inventory-control-tower/data/raw/`
-    
-    #### **Step 2: Run the ETL Pipeline**
-    1. Open your terminal and activate your virtual environment:
-       ```bash
-       source venv/bin/activate
-       ```
-    2. Start the Mage AI orchestrator:
-       ```bash
-       mage start mage_pipeline
-       ```
-    3. Open `http://localhost:6789` in your browser.
-    4. Go to **Pipelines** -> click your pipeline -> click **Run@Once**.
-    5. *Note: Mage will automatically clean the data, append it to `supply_chain.duckdb`, and move your original `.csv` files into the `/data/archive/` folder.*
-
-    #### **Step 3: Verify Locally**
-    1. Open a new terminal tab (keep Mage running).
-    2. Launch the Streamlit dashboard locally to ensure the numbers updated:
-       ```bash
-       streamlit run app.py
-       ```
-
-    #### **Step 4: Push to the Cloud**
-    1. To update the public dashboard, you must send the new database file to GitHub. Run these commands:
-       ```bash
-       git add data/processed/supply_chain.duckdb
-       git commit -m "Automated data ingestion update"
-       git push origin main
-       ```
-    2. Streamlit Community Cloud will automatically detect the new database file and refresh the live dashboard within 60 seconds.
-    """)
+# ---------------------------------------------------------------------------
+# Runbook
+# ---------------------------------------------------------------------------
+with tab_runbook:
+    st.markdown(
+        """<div class="read"><div class="sec tight"><h2 style="margin:0 0 4px">Load a new batch</h2>
+        <p>The dashboard reads a DuckDB file committed to GitHub, so a new batch goes through these four steps.</p></div></div>""",
+        unsafe_allow_html=True,
+    )
+    steps = [
+        ("Stage the raw data",
+         "Drop the new inventory batch, as a CSV file, into the raw folder.",
+         "inventory-control-tower/data/raw/", "text"),
+        ("Run the pipeline",
+         "Activate the environment and start Mage, then open localhost:6789, choose the pipeline and click Run@once. "
+         "Mage cleans the batch, appends it to supply_chain.duckdb and moves the CSV into data/archive.",
+         "source venv/bin/activate\nmage start mage_pipeline", "bash"),
+        ("Check it locally",
+         "In a second terminal, with Mage still running, start the dashboard and confirm the figures changed.",
+         "streamlit run app.py", "bash"),
+        ("Publish",
+         "Commit the updated database. Streamlit Community Cloud picks up the new file and refreshes within a minute.",
+         'git add data/processed/supply_chain.duckdb\ngit commit -m "Load new inventory batch"\ngit push origin main', "bash"),
+    ]
+    for i, (title, body, code, lang) in enumerate(steps, start=1):
+        col, _ = st.columns([720, 1440 - 720])
+        with col:
+            st.markdown(
+                f"""<div class="read" style="margin-top:32px"><p class="n" style="font-size:12px;color:var(--muted);margin:0 0 4px">Step {i}</p>
+                <h3 style="margin:0 0 6px">{title}</h3><p style="margin:0 0 4px">{body}</p></div>""",
+                unsafe_allow_html=True,
+            )
+            st.code(code, language=lang)
