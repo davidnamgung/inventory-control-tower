@@ -1,6 +1,8 @@
 # 🏗️ Inventory Control Tower: End-to-End Supply Chain Data Pipeline
 An automated, production-grade ETL (Extract, Transform, Load) pipeline designed to simulate and manage high-volume inventory data for supply chain logistics. This project demonstrates a full-stack data engineering architecture, moving from raw, messy data to an interactive Business Intelligence (BI) dashboard and future analysis. 
 
+![Inventory Control Tower dashboard in dark, light and mobile views](images/00-overview-presentation.png)
+
 ## 📊 Project Overview
 In large-scale logistics (e.g., aviation parts, coffee distribution), data is rarely clean. This project simulates an enterprise environment where data enters the system from multiple sources with human-entry errors, pricing anomalies, and missing codes.
 
@@ -22,7 +24,15 @@ Load: Leveraged DuckDB's INSERT INTO logic to update the master record table.
 
 Visualize: A Streamlit BI Dashboard provides a "Control Tower" view, allowing managers to filter for "High-Risk" records requiring manual audit.
 
-![](streamlit.png)
+### Dashboard screenshots
+
+| Overview (dark) | Overview (light) |
+|---|---|
+| ![Overview page in dark mode](images/01-overview-dark.png) | ![Overview page in light mode](images/02-overview-light.png) |
+| **Records** | **Methodology** |
+| ![Records page with search and the full data table](images/03-records.png) | ![Methodology page explaining the cleaning rules](images/04-methodology.png) |
+| **Runbook** | **Mobile** |
+| ![Runbook page with step-by-step instructions](images/05-runbook.png) | <img src="images/06-mobile.png" alt="Overview page on a phone" width="240"> |
 
 ## 🛠️ Tech Stack
 Orchestrator: Mage AI (Modern Alternative to Airflow)
