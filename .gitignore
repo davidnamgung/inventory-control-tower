@@ -222,4 +222,5 @@ venv/
 __pycache__/
 .env
 data/raw/*.csv
-!data/processed/supply_chain.duckdb
+!data/processed/supply_chain.duckdb.DS_Store
+.Rhistory
