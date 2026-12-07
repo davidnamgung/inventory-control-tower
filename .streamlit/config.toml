@@ -1,19 +1,72 @@
-[theme]
-# The primary accent color for interactive elements (matching our Plotly charts)
-primaryColor = "#38bdf8"
+[server]
+enableStaticServing = true
 
-# The main background color (Deep Navy)
-backgroundColor = "#0f172a"
-
-# The background color for sidebars and input widgets
-secondaryBackgroundColor = "#1e293b"
-
-# Text color (Crisp White/Gray)
-textColor = "#f8fafc"
-
-# Font choice
-font = "sans serif"
+[browser]
+gatherUsageStats = false
 
 [client]
-# This hides the default Streamlit "Deploy" button and hamburger menu in the top right
-toolbarMode = "minimal"
+toolbarMode = "viewer"
+
+# Design D: card layout, graphite dark mode, warm-paper light mode, serif figures.
+# The background colours here must match PALETTES in app.py: the theme-sync script compares them.
+[theme]
+base = "dark"
+showWidgetBorder = true
+baseRadius = "9px"
+buttonRadius = "9px"
+baseFontSize = 15
+font = "Archivo, sans-serif"
+headingFont = "Source Serif, Georgia, serif"
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+codeFont = "IBM Plex Mono, monospace"
+codeFontSize = "0.82rem"
+primaryColor = "#ECEEF0"
+backgroundColor = "#121416"
+secondaryBackgroundColor = "#22252A"
+textColor = "#ECEEF0"
+linkColor = "#ECEEF0"
+borderColor = "#272A2F"
+dataframeBorderColor = "#272A2F"
+dataframeHeaderBackgroundColor = "#1A1D20"
+dataframeHeaderTextColor = "#A6ACB4"
+codeBackgroundColor = "#1A1D20"
+chartCategoricalColors = ["#6B727B", "#E5604F", "#A6ACB4", "#3A3F46"]
+
+[[theme.fontFaces]]
+family = "Archivo"
+url = "app/static/fonts/archivo-variable.woff2"
+weight = "100 900"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-400-normal.woff2"
+weight = "400"
+
+[[theme.fontFaces]]
+family = "IBM Plex Mono"
+url = "app/static/fonts/ibm-plex-mono-latin-500-normal.woff2"
+weight = "500"
+
+[theme.sidebar]
+backgroundColor = "#16181B"
+secondaryBackgroundColor = "#22252A"
+borderColor = "#272A2F"
+
+[theme.light]
+primaryColor = "#1A1A18"
+backgroundColor = "#F3F0EA"
+secondaryBackgroundColor = "#EAE6DE"
+textColor = "#1A1A18"
+linkColor = "#1A1A18"
+borderColor = "#E4DFD6"
+dataframeBorderColor = "#E4DFD6"
+dataframeHeaderBackgroundColor = "#FFFEFB"
+dataframeHeaderTextColor = "#4A4843"
+codeBackgroundColor = "#FFFEFB"
+chartCategoricalColors = ["#A9A398", "#B4321F", "#4A4843", "#D3CDC2"]
+
+[theme.light.sidebar]
+backgroundColor = "#FAF8F4"
+secondaryBackgroundColor = "#EAE6DE"
+borderColor = "#E4DFD6"
